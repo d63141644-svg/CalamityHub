@@ -23,64 +23,13 @@ import android.widget.Toast
 import rikka.shizuku.Shizuku
 import kotlin.concurrent.thread
 
-/** Roda um comando de shell com privilégio via Shizuku (sem root). */
-object Sh {
-    fun run(cmd: String): Pair<Int, String> {
-        val m = Shizuku::class.java.getDeclaredMethod(
-            "newProcess",
-            Array<String>::class.java, Array<String>::class.java, String::class.java
-        )
-        m.isAccessible = true
-        // 2>&1: erro e saída no mesmo fluxo, assim nunca trava esperando um dos dois encher
-        val p = m.invoke(null, arrayOf("sh", "-c", "( $cmd ) 2>&1"), null, null) as Process
-        val out = p.inputStream.bufferedReader().readText()
-        val code = p.waitFor()
-        return code to out.trim()
-    }
-}
-
-/** Liga, desliga e confere o serviço da Tyna que fica ouvindo em segundo plano. */
-object TynaControl {
-    private fun prefs(ctx: Context) = ctx.getSharedPreferences("hub", Context.MODE_PRIVATE)
-
-    fun wanted(ctx: Context): Boolean = prefs(ctx).getBoolean("tyna_always", false)
-
-    fun hasMic(ctx: Context): Boolean =
-        ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-    @Suppress("DEPRECATION")
-    fun running(ctx: Context): Boolean = try {
-        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        am.getRunningServices(100).any { it.service.className == TynaService::class.java.name }
-    } catch (e: Throwable) {
-        false
-    }
-
-    /** Só chame com o Hub aberto na tela: o Android só libera o microfone assim. */
-    fun start(ctx: Context): Boolean {
-        prefs(ctx).edit().putBoolean("tyna_always", true).apply()
-        return try {
-            ctx.startForegroundService(Intent(ctx, TynaService::class.java))
-            true
-        } catch (e: Throwable) {
-            prefs(ctx).edit().putBoolean("tyna_always", false).apply()
-            false
-        }
-    }
-
-    fun stop(ctx: Context) {
-        prefs(ctx).edit().putBoolean("tyna_always", false).apply()
-        ctx.stopService(Intent(ctx, TynaService::class.java))
-    }
-}
-
 class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var statusDot: View
     private lateinit var logCard: LinearLayout
     private lateinit var log: TextView
-    private lateinit var gamesBox: LinearLayout
+    private lateinit var games: GamesPanel
     private lateinit var tynaRow: SwitchRow
     private lateinit var turboRow: SwitchRow
     private lateinit var cleanRow: SwitchRow
@@ -94,11 +43,6 @@ class MainActivity : Activity() {
     private val deadListener = Shizuku.OnBinderDeadListener { runOnUiThread { refresh() } }
 
     private fun prefs() = getSharedPreferences("hub", MODE_PRIVATE)
-
-    private fun games(): Set<String> = prefs().getStringSet("games", emptySet()) ?: emptySet()
-
-    private fun optimizedSet(): Set<String> =
-        prefs().getStringSet("opt_games", emptySet()) ?: emptySet()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -179,47 +123,11 @@ class MainActivity : Activity() {
         root.addView(tyna, params(18))
 
         // ---- jogos ----
+        games = GamesPanel(this)
         root.addView(sectionTitle("Meus jogos"))
-        gamesBox = LinearLayout(this)
-        gamesBox.orientation = LinearLayout.VERTICAL
-        root.addView(gamesBox, params())
-
+        root.addView(games.view, params())
         root.addView(sectionTitle("Todos os jogos de uma vez"))
-        val all = card()
-        all.addView(
-            chipRow(
-                chip("Performance 70%") {
-                    gamesCmd({ p ->
-                        "device_config put game_overlay $p mode=2,downscaleFactor=0.7; cmd game mode performance $p; echo 'Performance ligado: $p'"
-                    }, "echo 'Feche e abra o jogo de novo'")
-                },
-                chip("Estável 40 FPS") {
-                    gamesCmd({ p ->
-                        "device_config put game_overlay $p mode=2,downscaleFactor=1.0,fps=40; cmd game mode performance $p; echo 'Estável 40 FPS ligado: $p'"
-                    }, "echo 'Feche e abra o jogo de novo'")
-                },
-                chip("Normal") {
-                    gamesCmd({ p ->
-                        "cmd game mode standard $p; device_config delete game_overlay $p; echo 'Normal: $p'"
-                    }, "echo 'Feche e abra o jogo de novo'") { clearOptimized() }
-                }
-            ),
-            params()
-        )
-        all.addView(
-            chipRow(
-                chip("Compilar jogos") {
-                    gamesCmd({ p -> "echo 'Compilando $p...'; cmd package compile -m speed -f $p" }, "echo 'Pronto'")
-                },
-                chip("Desfazer compilação") {
-                    gamesCmd({ p ->
-                        "cmd package compile --reset $p; echo 'Padrão restaurado: $p'"
-                    }, "echo 'Pronto'") { clearOptimized() }
-                }
-            ),
-            params(6)
-        )
-        root.addView(all, params())
+        root.addView(games.allGamesCard(), params())
 
         // ---- turbo e memória ----
         root.addView(sectionTitle("Turbo e memória"))
@@ -311,7 +219,7 @@ class MainActivity : Activity() {
             }
         }
         syncSwitches()
-        rebuildGames()
+        games.rebuild()
         refresh()
     }
 
@@ -319,7 +227,7 @@ class MainActivity : Activity() {
         super.onResume()
         refresh()
         syncSwitches()
-        rebuildGames()
+        games.rebuild()
         // Com o Hub na tela o Android deixa ligar o microfone em segundo plano.
         // Se a Tyna devia estar ouvindo e caiu (reinício do celular, sistema matou), religa aqui.
         if (TynaControl.wanted(this) && TynaControl.hasMic(this) && !TynaControl.running(this)) {
@@ -388,121 +296,123 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- jogos ----------
+    // ---------- peças da tela ----------
 
-    private fun appLabel(pkg: String): String = try {
-        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    /** Interruptor que liga/desliga uma configuração do sistema via Shizuku. */
+    private fun toggleRow(key: String, title: String, sub: String, onCmd: String, offCmd: String): View {
+        val row = switchRow(title, sub) { }
+        row.onToggle = { on ->
+            if (!shizukuReady()) {
+                showLog("Shizuku não está pronto. Veja o status no topo.")
+                row.view.post { row.set(!on) }
+            } else {
+                prefs().edit().putBoolean(key, on).apply()
+                exec(if (on) onCmd else offCmd)
+            }
+        }
+        row.set(prefs().getBoolean(key, false))
+        toggles.add(key to row)
+        return row.view
+    }
+
+    private fun syncSwitches() {
+        tynaRow.set(TynaControl.wanted(this))
+        turboRow.set(prefs().getBoolean("always", false))
+        cleanRow.set(prefs().getBoolean("clean", true))
+        for ((k, r) in toggles) r.set(prefs().getBoolean(k, false))
+    }
+
+    fun showLog(msg: String) {
+        log.text = msg
+        logCard.visibility = View.VISIBLE
+    }
+
+    // ---------- Shizuku ----------
+
+    private fun shizukuReady(): Boolean = try {
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
     } catch (e: Throwable) {
-        pkg
+        false
     }
 
-    private fun setOptimized(pkg: String, on: Boolean) {
-        val s = optimizedSet().toMutableSet()
-        if (on) s.add(pkg) else s.remove(pkg)
-        prefs().edit().putStringSet("opt_games", s).apply()
-    }
-
-    private fun clearOptimized() {
-        prefs().edit().remove("opt_games").apply()
-        rebuildGames()
-    }
-
-    private fun rebuildGames() {
-        gamesBox.removeAllViews()
-        val list = games().toList().sortedBy { appLabel(it).lowercase() }
-        val opt = optimizedSet()
-        if (list.isEmpty()) {
-            val c = card()
-            c.addView(label("Nenhum jogo escolhido ainda.", 14f, Tema.MUTED))
-            gamesBox.addView(c, params())
-        }
-        for (pkg in list) gamesBox.addView(gameRow(pkg, pkg in opt), params(10))
-        gamesBox.addView(ghostButton("＋  Escolher meus jogos") { pickGames() }, params(10))
-    }
-
-    private fun gameRow(pkg: String, optimized: Boolean): View {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        row.background = shape(Tema.CARD, 18, Tema.CARD_STROKE)
-        row.setPadding(dp(12), dp(12), dp(12), dp(12))
-
-        val icon = ImageView(this)
-        icon.scaleType = ImageView.ScaleType.FIT_CENTER
-        try {
-            icon.setImageDrawable(packageManager.getApplicationIcon(pkg))
-        } catch (e: Throwable) {
-            icon.background = shape(Tema.RED_DARK, 12)
-        }
-        val iconLp = LinearLayout.LayoutParams(dp(46), dp(46))
-        iconLp.rightMargin = dp(12)
-        row.addView(icon, iconLp)
-
-        val texts = LinearLayout(this)
-        texts.orientation = LinearLayout.VERTICAL
-        texts.addView(label(appLabel(pkg), 15f, Tema.TEXT, true))
-        texts.addView(
-            label(
-                if (optimized) "Otimizado ✔" else "Padrão", 12f,
-                if (optimized) Tema.GREEN else Tema.MUTED
-            )
-        )
-        row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-        val b = if (optimized) ghostButton("Reverter") { revertGame(pkg) }
-        else solidButton("Otimizar") { optimizeGame(pkg) }
-        row.addView(
-            b,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-        return row
-    }
-
-    private fun optimizeGame(pkg: String) {
-        exec(
-            "device_config put game_overlay $pkg mode=2,downscaleFactor=0.7; " +
-                "cmd game mode performance $pkg; echo 'Performance ligado: $pkg'; " +
-                "echo 'Compilando...'; cmd package compile -m speed -f $pkg; " +
-                "echo 'Feche e abra o jogo de novo'"
-        ) { code ->
-            if (code == 0) {
-                setOptimized(pkg, true)
-                rebuildGames()
-            }
-        }
-    }
-
-    private fun revertGame(pkg: String) {
-        exec(
-            "cmd game mode standard $pkg; device_config delete game_overlay $pkg; " +
-                "cmd package compile --reset $pkg; echo 'Normal: $pkg'; " +
-                "echo 'Feche e abra o jogo de novo'"
-        ) { code ->
-            if (code == 0) {
-                setOptimized(pkg, false)
-                rebuildGames()
-            }
-        }
-    }
-
-    private fun gamesCmd(each: (String) -> String, tail: String, after: (() -> Unit)? = null) {
-        val g = games()
-        if (g.isEmpty()) {
-            showLog("Escolha seus jogos primeiro (botão \"Escolher meus jogos\").")
+    private fun onStatusTap() {
+        val running = try { Shizuku.pingBinder() } catch (e: Throwable) { false }
+        if (!running) {
+            showLog("Abra o app Shizuku e toque em Iniciar.")
             return
         }
-        exec(g.joinToString("; ") { each(it) } + "; " + tail) { code ->
-            if (code == 0) after?.invoke()
+        val granted = try {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (e: Throwable) {
+            false
+        }
+        if (!granted) Shizuku.requestPermission(100) else refresh()
+    }
+
+    private fun refresh() {
+        val running = try { Shizuku.pingBinder() } catch (e: Throwable) { false }
+        val granted = running && shizukuReady()
+        when {
+            !running -> {
+                statusDot.background = shape(Tema.RED, 6)
+                statusText.text = "Shizuku não está rodando. Abra o Shizuku e toque em Iniciar."
+            }
+            !granted -> {
+                statusDot.background = shape(Tema.AMBER, 6)
+                statusText.text = "Shizuku rodando. Toque aqui para dar permissão."
+            }
+            else -> {
+                statusDot.background = shape(Tema.GREEN, 6)
+                statusText.text = "Shizuku rodando e autorizado"
+            }
         }
     }
 
-    private fun pickGames() {
-        val pm = packageManager
-        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(i, 0)
-            .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
-            .distinct()
-            .sortedBy { it.second.lowercase() 
+    fun exec(cmd: String, after: ((Int) -> Unit)? = null) {
+        if (!shizukuReady()) {
+            showLog("Shizuku não está pronto. Veja o status no topo.")
+            return
+        }
+        showLog("Executando... (pode demorar, não saia do Hub)")
+        thread {
+            val r = try { Sh.run(cmd) } catch (e: Throwable) { -1 to "Erro: $e" }
+            runOnUiThread {
+                showLog("código ${r.first}\n${r.second}")
+                Toast.makeText(
+                    this,
+                    if (r.first == 0) "Pronto" else "Terminou com erro (código ${r.first})",
+                    Toast.LENGTH_SHORT
+                ).show()
+                after?.invoke(r.first)
+            }
+        }
+    }
+
+    private fun revertAll() {
+        prefs().edit()
+            .putBoolean("always", false)
+            .putBoolean("fast_touch", false)
+            .putBoolean("fast_anim", false)
+            .remove("opt_games")
+            .apply()
+        stopService(Intent(this, TurboService::class.java))
+        syncSwitches()
+        games.rebuild()
+        val mine = games.selected().joinToString("; ") { p ->
+            "cmd game mode standard $p; device_config delete game_overlay $p"
+        }
+        val parts = mutableListOf(
+            "for p in \$(device_config list game_overlay | cut -d= -f1); do cmd game mode standard \$p; device_config delete game_overlay \$p; done"
+        )
+        if (mine.isNotEmpty()) parts.add(mine)
+        parts.add("settings delete secure long_press_timeout")
+        parts.add("settings delete secure multi_press_timeout")
+        parts.add("settings put global window_animation_scale 1")
+        parts.add("settings put global transition_animation_scale 1")
+        parts.add("settings put global animator_duration_scale 1")
+        parts.add("echo 'Revertido ao padrão (90Hz e tamanho da tela não foram alterados).'")
+        exec(parts.joinToString("; "))
+    }
+}
+
+// FIM MainActivity.kt
