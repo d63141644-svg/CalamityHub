@@ -3,12 +3,11 @@ package com.calamity.hub
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -24,11 +23,11 @@ object Sh {
             Array<String>::class.java, Array<String>::class.java, String::class.java
         )
         m.isAccessible = true
-        val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+        // 2>&1: erro e saída no mesmo fluxo, assim nunca trava esperando um dos dois encher
+        val p = m.invoke(null, arrayOf("sh", "-c", "( $cmd ) 2>&1"), null, null) as Process
         val out = p.inputStream.bufferedReader().readText()
-        val err = p.errorStream.bufferedReader().readText()
         val code = p.waitFor()
-        return code to (out + err).trim()
+        return code to out.trim()
     }
 }
 
@@ -37,7 +36,8 @@ class MainActivity : Activity() {
     private lateinit var log: TextView
     private lateinit var alwaysBtn: Button
     private lateinit var cleanBtn: Button
-    private lateinit var autoBtn: Button
+    private var talker: TynaTalker? = null
+    private var cmds: TynaCommands? = null
     private lateinit var root: LinearLayout
 
     private val permListener =
@@ -61,7 +61,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#101418"))
         }
         root.addView(TextView(this).apply {
-            text = "Calamity Hub  v1.3"
+            text = "Calamity Hub  v1.4"
             textSize = 24f
             setTextColor(Color.WHITE)
         })
@@ -72,7 +72,8 @@ class MainActivity : Activity() {
         }
         root.addView(status)
 
-        root.addView(btn("🎙 Abrir a Tyna (voz e mensagens)") {
+        root.addView(btn("🎙 Falar com a Tyna (abrir apps, turbo, RAM)") { talkToTyna() })
+        root.addView(btn("⚙ Tyna: configurar voz e mensagens") {
             startActivity(Intent(this, TynaActivity::class.java))
         })
 
@@ -84,7 +85,6 @@ class MainActivity : Activity() {
                 "cmd game mode standard $p; device_config delete game_overlay $p"
             }
             val parts = mutableListOf(
-                "cmd power set-fixed-performance-mode-enabled false",
                 "for p in \$(device_config list game_overlay | cut -d= -f1); do cmd game mode standard \$p; device_config delete game_overlay \$p; done"
             )
             if (mine.isNotEmpty()) parts.add(mine)
@@ -146,24 +146,6 @@ class MainActivity : Activity() {
         }
         root.addView(cleanBtn)
 
-        root.addView(btn("🤖 Piloto: ativar na acessibilidade") {
-            if (games().isEmpty()) log.text = "Antes, marque o Oniro em '2. Escolher meus jogos'."
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        })
-        root.addView(btn("🤖 Piloto: liberar configurações restritas") {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-            )
-        })
-        autoBtn = btn("") {
-            val opts = intArrayOf(30, 60, 120, 240, 480)
-            val cur = prefs().getInt("auto_minutes", 60)
-            val nxt = opts[(opts.indexOf(cur) + 1) % opts.size]
-            prefs().edit().putInt("auto_minutes", nxt).apply()
-            updateAutoText()
-        }
-        root.addView(autoBtn)
-
         root.addView(sh("Tela fixa em 90Hz (ON)",
             "settings put system min_refresh_rate 90.0; settings put system peak_refresh_rate 90.0; echo '90Hz fixo ligado'"))
         root.addView(sh("Tela 90Hz automática (OFF)",
@@ -195,7 +177,6 @@ class MainActivity : Activity() {
 
         updateAlwaysText()
         updateCleanText()
-        updateAutoText()
         if (prefs().getBoolean("always", false)) {
             startForegroundService(Intent(this, TurboService::class.java))
         }
@@ -206,6 +187,9 @@ class MainActivity : Activity() {
         Shizuku.removeRequestPermissionResultListener(permListener)
         Shizuku.removeBinderReceivedListener(binderListener)
         Shizuku.removeBinderDeadListener(deadListener)
+        talker?.shutdown()
+        talker = null
+        cmds = null
         super.onDestroy()
     }
 
@@ -216,6 +200,18 @@ class MainActivity : Activity() {
     }
 
     private fun sh(label: String, cmd: String) = btn(label) { exec(cmd) }
+
+    private fun talkToTyna() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+            log.text = "Libere o microfone e toque de novo em 'Falar com a Tyna'."
+            return
+        }
+        val t = talker ?: TynaTalker(this).also { talker = it }
+        val c = cmds ?: TynaCommands(this, t).also { cmds = it }
+        log.text = "A Tyna está ouvindo..."
+        c.start()
+    }
 
     private fun gamesCmd(each: (String) -> String, tail: String) {
         val g = games()
@@ -232,10 +228,6 @@ class MainActivity : Activity() {
 
     private fun updateCleanText() {
         cleanBtn.text = "Limpar RAM ao abrir jogo: " + if (prefs().getBoolean("clean", true)) "ON ✔" else "OFF"
-    }
-
-    private fun updateAutoText() {
-        autoBtn.text = "🤖 Piloto para sozinho em: ${prefs().getInt("auto_minutes", 60)} min (toque p/ mudar)"
     }
 
     private fun pickGames() {
