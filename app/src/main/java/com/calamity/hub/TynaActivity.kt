@@ -17,6 +17,7 @@ import android.widget.TextView
 /** Tela da Tyna: liberar permissões, escolher a voz e ligar a leitura de mensagens. */
 class TynaActivity : Activity() {
     private lateinit var talker: TynaTalker
+    private lateinit var cmds: TynaCommands
     private lateinit var log: TextView
     private lateinit var onBtn: Button
     private lateinit var quietBtn: Button
@@ -26,6 +27,7 @@ class TynaActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         talker = TynaTalker(this)
+        cmds = TynaCommands(this, talker)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -44,6 +46,14 @@ class TynaActivity : Activity() {
             setPadding(0, 16, 0, 24)
         })
 
+        root.addView(btn("🎙 Falar com a Tyna agora") {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                log.text = "Antes, libere o microfone (botão 3)."
+            } else {
+                log.text = "A Tyna está ouvindo... Diga por exemplo: abrir YouTube, ligar turbo, limpar RAM."
+                cmds.start()
+            }
+        })
         root.addView(btn("1. Liberar configurações restritas") {
             startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
@@ -52,7 +62,7 @@ class TynaActivity : Activity() {
         })
         root.addView(btn("2. Liberar acesso às notificações") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            log.text = "Ache 'Tyna' (ou Calamity Hub) na lista e ligue a chave."
+            log.text = "Ache 'Calamity Hub (Tyna)' na lista e ligue a chave."
         })
         root.addView(btn("3. Liberar o microfone") {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
