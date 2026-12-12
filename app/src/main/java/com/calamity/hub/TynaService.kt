@@ -44,7 +44,7 @@ class TynaService : Service() {
     private val loopRun = Runnable { loop() }
 
     /** Outra conversa (ou o aviso de WhatsApp) vai usar o microfone: larga ele. */
-    private val release: () -> Unit = { main.post { stopRecognizer() } }
+    private val release: () -> Unit = { main.post { stopRecognizer(); again(1000L) } }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
