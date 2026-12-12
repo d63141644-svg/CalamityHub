@@ -6,96 +6,158 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.widget.Button
+import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** Tela da Tyna: liberar permissões, escolher a voz e ligar a leitura de mensagens. */
+/** Tela da Tyna: escuta em segundo plano, permissões, voz e leitura de mensagens. */
 class TynaActivity : Activity() {
     private lateinit var talker: TynaTalker
     private lateinit var cmds: TynaCommands
+    private lateinit var logCard: LinearLayout
     private lateinit var log: TextView
-    private lateinit var onBtn: Button
-    private lateinit var quietBtn: Button
+    private lateinit var listenRow: SwitchRow
+    private lateinit var readRow: SwitchRow
+    private lateinit var quietRow: SwitchRow
 
     private fun prefs() = getSharedPreferences("hub", MODE_PRIVATE)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = Tema.BG_TOP
+        window.navigationBarColor = Tema.BG_BOTTOM
         talker = TynaTalker(this)
         cmds = TynaCommands(this, talker)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(40, 80, 40, 40)
-            setBackgroundColor(Color.parseColor("#101418"))
-        }
-        root.addView(TextView(this).apply {
-            text = "Tyna"
-            textSize = 24f
-            setTextColor(Color.WHITE)
-        })
-        root.addView(TextView(this).apply {
-            text = "Avisa quando chega mensagem do WhatsApp e lê se você disser sim."
-            textSize = 14f
-            setTextColor(Color.parseColor("#9FD3FF"))
-            setPadding(0, 16, 0, 24)
-        })
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(20), dp(24), dp(20), dp(32))
 
-        root.addView(btn("🎙 Falar com a Tyna agora") {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                log.text = "Antes, libere o microfone (botão 3)."
-            } else {
-                log.text = "A Tyna está ouvindo... Diga por exemplo: abrir YouTube, ligar turbo, limpar RAM."
-                cmds.start()
-            }
-        })
-        root.addView(btn("1. Liberar configurações restritas") {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        val back = chip("←  Voltar") { finish() }
+        root.addView(
+            back,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
-            log.text = "Toque nos três pontinhos (⋮) e em 'Permitir configurações restritas'."
-        })
-        root.addView(btn("2. Liberar acesso às notificações") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            log.text = "Ache 'Calamity Hub (Tyna)' na lista e ligue a chave."
-        })
-        root.addView(btn("3. Liberar o microfone") {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
-        })
-        root.addView(btn("4. Escolher a voz da Tyna") { pickVoice() })
-        root.addView(btn("5. Testar (simular uma mensagem)") {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                log.text = "Antes, libere o microfone (botão 3)."
-            } else {
-                log.text = "A Tyna vai falar. Responda 'sim' ou 'não' depois da pergunta."
-                talker.askAndRead("Teste", "Esta é uma mensagem de teste. A Tyna está funcionando.")
-            }
-        })
+        )
+        root.addView(label("Tyna", 28f, Tema.TEXT, true), params(14))
+        root.addView(
+            label(
+                "Ouve você, abre apps e avisa quando chega mensagem do WhatsApp.",
+                13f, Tema.MUTED
+            ),
+            params(4)
+        )
 
-        onBtn = btn("") {
-            prefs().edit().putBoolean("tyna_on", !prefs().getBoolean("tyna_on", false)).apply()
-            updateTexts()
-        }
-        root.addView(onBtn)
-        quietBtn = btn("") {
-            prefs().edit().putBoolean("tyna_quiet", !prefs().getBoolean("tyna_quiet", true)).apply()
-            updateTexts()
-        }
-        root.addView(quietBtn)
+        logCard = card()
+        logCard.visibility = View.GONE
+        log = label("", 13f, Color.parseColor("#C8FFC8"))
+        log.typeface = Typeface.MONOSPACE
+        log.setTextIsSelectable(true)
+        logCard.addView(log)
+        root.addView(logCard, params(14))
 
-        log = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#C8FFC8"))
-            setPadding(0, 32, 0, 0)
+        // ---- escuta ----
+        root.addView(sectionTitle("Escuta"))
+        val listen = card()
+        listenRow = switchRow("Sempre ouvindo", "Diga \"Tyna\" mesmo com o Hub fechado") { }
+        listenRow.onToggle = { on -> setListening(on) }
+        listen.addView(listenRow.view)
+        listen.addView(
+            solidButton("🎙  Falar com a Tyna agora") {
+                if (!TynaControl.hasMic(this)) {
+                    showLog("Antes, libere o microfone (passo 3).")
+                } else {
+                    showLog("A Tyna está ouvindo... Diga por exemplo: abrir YouTube, ligar turbo, limpar RAM.")
+                    cmds.start()
+                }
+            },
+            params(10)
+        )
+        root.addView(listen, params())
+
+        // ---- mensagens ----
+        root.addView(sectionTitle("Mensagens do WhatsApp"))
+        val msgs = card()
+        readRow = switchRow("Avisar e ler mensagens", "A Tyna pergunta se você quer ouvir") { }
+        readRow.onToggle = { on -> prefs().edit().putBoolean("tyna_on", on).apply() }
+        msgs.addView(readRow.view)
+        msgs.addView(divider())
+        quietRow = switchRow("Calada durante jogos", "Não avisa nada enquanto você joga") { }
+        quietRow.onToggle = { on -> prefs().edit().putBoolean("tyna_quiet", on).apply() }
+        msgs.addView(quietRow.view)
+        root.addView(msgs, params())
+
+        // ---- passo a passo ----
+        root.addView(sectionTitle("Primeira vez: passo a passo"))
+        root.addView(
+            ghostButton("1.  Liberar configurações restritas") {
+                openSettings(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                )
+                showLog("Toque nos três pontinhos (⋮) e em 'Permitir configurações restritas'.")
+            },
+            params()
+        )
+        root.addView(
+            ghostButton("2.  Liberar acesso às notificações") {
+                openSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                showLog("Ache 'Calamity Hub (Tyna)' na lista e ligue a chave.")
+            },
+            params(8)
+        )
+        root.addView(
+            ghostButton("3.  Liberar o microfone") {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+            },
+            params(8)
+        )
+        root.addView(ghostButton("4.  Escolher a voz da Tyna") { pickVoice() }, params(8))
+        root.addView(
+            ghostButton("5.  Testar (simular uma mensagem)") {
+                if (!TynaControl.hasMic(this)) {
+                    showLog("Antes, libere o microfone (passo 3).")
+                } else {
+                    showLog("A Tyna vai falar. Responda 'sim' ou 'não' depois da pergunta.")
+                    talker.askAndRead("Teste", "Esta é uma mensagem de teste. A Tyna está funcionando.")
+                }
+            },
+            params(8)
+        )
+        root.addView(
+            ghostButton("6.  Liberar bateria (não deixar o sistema matar a Tyna)") {
+                openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                showLog("Procure 'Calamity Hub' e escolha 'Sem restrições' ou 'Não otimizar'.")
+            },
+            params(8)
+        )
+
+        val scroll = ScrollView(this)
+        scroll.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Tema.BG_TOP, Tema.BG_BOTTOM)
+        )
+        scroll.isFillViewport = true
+        scroll.addView(root)
+        setContentView(scroll)
+        syncSwitches()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncSwitches()
+        // Hub na tela: o Android deixa o microfone em segundo plano ligar.
+        if (TynaControl.wanted(this) && TynaControl.hasMic(this) && !TynaControl.running(this)) {
+            TynaControl.start(this)
         }
-        root.addView(log)
-        setContentView(ScrollView(this).apply { addView(root) })
-        updateTexts()
     }
 
     override fun onDestroy() {
@@ -103,23 +165,68 @@ class TynaActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun btn(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        setOnClickListener { onClick() }
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (requestCode == 8) {
+            if (ok) setListening(true) else showLog("Sem o microfone a Tyna não consegue ouvir.")
+        } else if (requestCode == 7) {
+            showLog(if (ok) "Microfone liberado." else "Sem o microfone a Tyna não consegue ouvir.")
+        }
+        syncSwitches()
     }
 
-    private fun updateTexts() {
-        onBtn.text = "Tyna lendo mensagens: " + if (prefs().getBoolean("tyna_on", false)) "ON ✔" else "OFF"
-        quietBtn.text = "Tyna calada durante jogos: " + if (prefs().getBoolean("tyna_quiet", true)) "ON ✔" else "OFF"
+    private fun setListening(on: Boolean) {
+        if (!on) {
+            TynaControl.stop(this)
+            showLog("Tyna parou de ouvir em segundo plano.")
+            return
+        }
+        if (!TynaControl.hasMic(this)) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 8)
+            listenRow.view.post { listenRow.set(false) }
+            return
+        }
+        if (TynaControl.start(this)) {
+            showLog(
+                "Tyna ouvindo em segundo plano. Diga: \"Tyna, abrir YouTube\".\n" +
+                    "Se o celular matar a Tyna, faça o passo 6."
+            )
+        } else {
+            showLog("Não consegui iniciar a Tyna.")
+            listenRow.view.post { listenRow.set(false) }
+        }
+    }
+
+    private fun syncSwitches() {
+        listenRow.set(TynaControl.wanted(this))
+        readRow.set(prefs().getBoolean("tyna_on", false))
+        quietRow.set(prefs().getBoolean("tyna_quiet", true))
+    }
+
+    private fun showLog(msg: String) {
+        log.text = msg
+        logCard.visibility = View.VISIBLE
+    }
+
+    private fun openSettings(i: Intent) {
+        try {
+            startActivity(i)
+        } catch (e: Throwable) {
+            showLog("Não consegui abrir essa tela de configurações.")
+        }
     }
 
     private fun pickVoice() {
-        log.text = "Carregando as vozes..."
+        showLog("Carregando as vozes...")
         talker.onReady {
             val vs = talker.ptVoices()
             if (vs.isEmpty()) {
-                log.text = "Nenhuma voz em português encontrada. Veja em Configurações → Idioma → Saída de texto para fala."
+                showLog("Nenhuma voz em português encontrada. Veja em Configurações → Idioma → Saída de texto para fala.")
                 return@onReady
             }
             val names = vs.map { v ->
@@ -130,7 +237,7 @@ class TynaActivity : Activity() {
                 .setItems(names) { _, i ->
                     talker.setVoiceByName(vs[i].name)
                     talker.say("Oi, eu sou a Tyna. Essa é a minha voz.")
-                    log.text = "Voz escolhida: ${vs[i].name}"
+                    showLog("Voz escolhida: ${vs[i].name}")
                 }
                 .setNegativeButton("Fechar", null)
                 .show()
