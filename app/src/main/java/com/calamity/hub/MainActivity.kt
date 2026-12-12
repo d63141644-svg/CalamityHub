@@ -61,7 +61,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#101418"))
         }
         root.addView(TextView(this).apply {
-            text = "Calamity Hub  v1.2"
+            text = "Calamity Hub  v1.3"
             textSize = 24f
             setTextColor(Color.WHITE)
         })
@@ -71,6 +71,10 @@ class MainActivity : Activity() {
             setPadding(0, 24, 0, 24)
         }
         root.addView(status)
+
+        root.addView(btn("🎙 Abrir a Tyna (voz e mensagens)") {
+            startActivity(Intent(this, TynaActivity::class.java))
+        })
 
         root.addView(btn("⚠ REVERTER TUDO (voltar ao padrão)") {
             prefs().edit().putBoolean("always", false).apply()
