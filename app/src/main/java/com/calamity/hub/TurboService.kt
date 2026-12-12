@@ -37,6 +37,9 @@ class TurboService : Service() {
     private val off = "cmd power set-fixed-performance-mode-enabled false"
     private var paused = false
     private var granted = false
+    // O Infinix (e vários celulares baratos) não tem o Power HAL: o comando sempre falha.
+    // Depois da primeira falha o Hub para de tentar e segue só com o resto (jogos, FPS, RAM).
+    @Volatile private var fpUnsupported = false
     private var lastTurbo = 0L
     private var lastQuery = 0L
     private var lastClean = 0L
@@ -87,7 +90,7 @@ class TurboService : Service() {
         try { endSession() } catch (e: Throwable) {}
         hideOverlay()
         Shizuku.removeBinderReceivedListener(binderListener)
-        thread { try { if (Shizuku.pingBinder()) Sh.run(off) } catch (e: Throwable) {} }
+        thread { try { if (!fpUnsupported && Shizuku.pingBinder()) Sh.run(off) } catch (e: Throwable) {} }
         super.onDestroy()
     }
 
@@ -123,6 +126,10 @@ class TurboService : Service() {
                     }
                     val temp = batteryTemp()
                     val t = "%.1f".format(temp)
+                    if (fpUnsupported) {
+                        note("Hub ativo • $t°C • monitorando jogos")
+                        return@thread
+                    }
                     if (temp >= 43f) {
                         if (!paused) { Sh.run(off); paused = true }
                         note("Pausado: celular quente ($t°C)")
@@ -131,7 +138,12 @@ class TurboService : Service() {
                     if (paused && temp > 40f) { note("Pausado: esfriando ($t°C)"); return@thread }
                     paused = false
                     val r = Sh.run(on)
-                    note(if (r.first == 0) "Turbo ligado • $t°C" else "Erro: ${r.second}")
+                    if (r.first == 0) {
+                        note("Turbo ligado • $t°C")
+                    } else {
+                        fpUnsupported = true
+                        note("Hub ativo • $t°C • monitorando jogos")
+                    }
                 }
             } catch (e: Throwable) { note("Erro: $e") }
         }
@@ -161,7 +173,7 @@ class TurboService : Service() {
                 try {
                     val c = Sh.run("device_config get game_overlay $pkg").second
                     modeLabel = when {
-                        c.contains("fps=30") -> "Estável"
+                        c.contains("fps=40") -> "Estável"
                         c.contains("mode=2") -> "Performance"
                         else -> "Normal"
                     }
