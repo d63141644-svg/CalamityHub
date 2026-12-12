@@ -83,6 +83,21 @@ class TynaTalker(private val ctx: Context) {
         }
     }
 
+    /** Começa uma conversa. Devolve false se a Tyna já está ocupada. */
+    fun begin(): Boolean {
+        if (busy) return false
+        busy = true
+        return true
+    }
+
+    /** Termina a conversa. */
+    fun end() {
+        busy = false
+    }
+
+    /** Ouve uma vez e devolve o que foi dito. */
+    fun listenOnce(cb: (String) -> Unit) = listen(cb)
+
     /** Ouve por até 8 segundos e devolve o texto ("" se não ouviu nada). */
     private fun listen(cb: (String) -> Unit) {
         main.post {
