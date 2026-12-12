@@ -25,6 +25,16 @@ class TynaTalker(private val ctx: Context) {
     var busy = false
         private set
 
+    companion object {
+        /** Até quando a escuta contínua deve ficar quieta (a Tyna está falando ou conversando). */
+        @Volatile
+        var quietUntil = 0L
+
+        /** A escuta contínua se registra aqui para largar o microfone quando outra conversa começa. */
+        @Volatile
+        var interrupt: (() -> Unit)? = null
+    }
+
     init {
         tts = TextToSpeech(ctx.applicationContext) { status ->
             main.post {
@@ -67,6 +77,7 @@ class TynaTalker(private val ctx: Context) {
     }
 
     fun say(text: String, then: (() -> Unit)? = null) {
+        quietUntil = maxOf(quietUntil, System.currentTimeMillis() + text.length * 70L + 2500L)
         onReady {
             val id = "u" + System.nanoTime()
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -87,12 +98,15 @@ class TynaTalker(private val ctx: Context) {
     fun begin(): Boolean {
         if (busy) return false
         busy = true
+        quietUntil = System.currentTimeMillis() + 30_000L
+        interrupt?.invoke()
         return true
     }
 
     /** Termina a conversa. */
     fun end() {
         busy = false
+        quietUntil = System.currentTimeMillis() + 600L
     }
 
     /** Ouve uma vez e devolve o que foi dito. */
@@ -147,8 +161,11 @@ class TynaTalker(private val ctx: Context) {
     fun askAndRead(sender: String, message: String, done: (() -> Unit)? = null) {
         if (busy) return
         busy = true
+        quietUntil = System.currentTimeMillis() + 40_000L
+        interrupt?.invoke()
         val end: () -> Unit = {
             busy = false
+            quietUntil = System.currentTimeMillis() + 600L
             done?.invoke()
         }
         say("Você recebeu uma mensagem de $sender. Quer que eu leia?") {
