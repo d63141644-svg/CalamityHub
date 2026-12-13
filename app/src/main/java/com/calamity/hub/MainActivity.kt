@@ -1,4 +1,3 @@
-
 package com.calamity.hub
 
 import android.Manifest
@@ -124,6 +123,14 @@ class MainActivity : Activity() {
             params(8)
         )
         root.addView(tyna, params(18))
+
+        // ---- YouTube flutuante ----
+        root.addView(sectionTitle("YouTube flutuante"))
+        val yt = card()
+        yt.addView(label("Abre o YouTube numa janelinha por cima do jogo. Arraste pela barra e puxe o canto para redimensionar.", 13f, Tema.MUTED))
+        yt.addView(solidButton("▶  Abrir YouTube flutuante") { YoutubeControl.start(this) }, params(12))
+        yt.addView(ghostButton("✕  Fechar janela") { YoutubeControl.stop(this) }, params(8))
+        root.addView(yt, params())
 
         // ---- jogos ----
         games = GamesPanel(this)
@@ -474,79 +481,4 @@ class MainActivity : Activity() {
         val granted = try {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         } catch (e: Throwable) {
-            false
-        }
-        if (!granted) Shizuku.requestPermission(100) else refresh()
-    }
-
-    private fun refresh() {
-        val running = try { Shizuku.pingBinder() } catch (e: Throwable) { false }
-        val granted = running && shizukuReady()
-        when {
-            !running -> {
-                statusDot.background = shape(Tema.RED, 6)
-                statusText.text = "Shizuku não está rodando. Abra o Shizuku e toque em Iniciar."
-            }
-            !granted -> {
-                             statusDot.background = shape(Tema.AMBER, 6)
-                statusText.text = "Shizuku rodando. Toque aqui para dar permissão."
-            }
-            else -> {
-                statusDot.background = shape(Tema.GREEN, 6)
-                statusText.text = "Shizuku rodando e autorizado"
-            }
-        }
-    }
-
-    fun exec(cmd: String, after: ((Int) -> Unit)? = null) {
-        if (!shizukuReady()) {
-            showLog("Shizuku não está pronto. Veja o status no topo.")
-            return
-        }
-        showLog("Executando... (pode demorar, não saia do Hub)")
-        thread {
-            val r = try { Sh.run(cmd) } catch (e: Throwable) { -1 to "Erro: $e" }
-            runOnUiThread {
-                showLog("código ${r.first}\n${r.second}")
-                Toast.makeText(
-                    this,
-                    if (r.first == 0) "Pronto" else "Terminou com erro (código ${r.first})",
-                    Toast.LENGTH_SHORT
-                ).show()
-                after?.invoke(r.first)
-            }
-        }
-    }
-
-    private fun revertAll() {
-        prefs().edit()
-            .putBoolean("always", false)
-            .putBoolean("reflex", false)
-            .putBoolean("absurd", false)
-            .putBoolean("fast_touch", false)
-            .putBoolean("fast_anim", false)
-            .remove("opt_games")
-            .apply()
-        stopService(Intent(this, TurboService::class.java))
-        syncSwitches()
-        games.rebuild()
-        val mine = games.selected().joinToString("; ") { p ->
-            "cmd game mode standard $p; device_config delete game_overlay $p"
-        }
-        val parts = mutableListOf(
-            "for p in \$(device_config list game_overlay | cut -d= -f1); do cmd game mode standard \$p; device_config delete game_overlay \$p; done"
-        )
-        if (mine.isNotEmpty()) parts.add(mine)
-        parts.add("settings delete secure long_press_timeout")
-        parts.add("settings delete secure multi_press_timeout")
-        parts.add("settings put global window_animation_scale 1")
-        parts.add("settings put global transition_animation_scale 1")
-        parts.add("settings put global animator_duration_scale 1")
-        parts.add("settings delete global disable_window_blurs")
-        parts.add(cacheOff)
-        parts.add("echo 'Revertido ao padrão (90Hz e tamanho da tela não foram alterados).'")
-        exec(parts.joinToString("; "))
-    }
-}
-
-// FIM MainActivity.kt
+         
