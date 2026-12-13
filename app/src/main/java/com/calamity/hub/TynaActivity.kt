@@ -26,6 +26,8 @@ class TynaActivity : Activity() {
     private lateinit var listenRow: SwitchRow
     private lateinit var readRow: SwitchRow
     private lateinit var quietRow: SwitchRow
+    private lateinit var wakeStatus: TextView
+    private var testEngine: WakeEngine? = null
 
     private fun prefs() = getSharedPreferences("hub", MODE_PRIVATE)
 
@@ -140,6 +142,16 @@ class TynaActivity : Activity() {
             params(8)
         )
 
+        // ---- detector offline ----
+        root.addView(sectionTitle("Detector offline (tira o bip)"))
+        val off = card()
+        wakeStatus = label("", 13f, Tema.MUTED)
+        off.addView(wakeStatus)
+        off.addView(solidButton("7.  Baixar detector offline (≈31 MB)") { downloadWake() }, params(10))
+        off.addView(ghostButton("Testar: diga \"Tyna\"") { testWake() }, params(8))
+        off.addView(ghostButton("Remover detector offline") { removeWake() }, params(8))
+        root.addView(off, params())
+
         val scroll = ScrollView(this)
         scroll.background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
@@ -149,6 +161,7 @@ class TynaActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
         syncSwitches()
+        syncWake()
     }
 
     override fun onResume() {
@@ -161,6 +174,8 @@ class TynaActivity : Activity() {
     }
 
     override fun onDestroy() {
+        testEngine?.release()
+        testEngine = null
         talker.shutdown()
         super.onDestroy()
     }
@@ -208,6 +223,93 @@ class TynaActivity : Activity() {
         quietRow.set(prefs().getBoolean("tyna_quiet", true))
     }
 
+    private fun syncWake() {
+        wakeStatus.text = if (WakeModel.ready(this)) {
+            "Instalado. A Tyna escuta offline, sem bip. Usa cerca de 300 MB de memória."
+        } else {
+            "Não instalado. A Tyna usa o reconhecimento do Google, com bip. Baixe no Wi-Fi."
+        }
+    }
+
+    private fun restartTyna() {
+        if (TynaControl.running(this)) {
+            TynaControl.stop(this)
+            TynaControl.start(this)
+        }
+    }
+
+    private fun downloadWake() {
+        if (WakeModel.ready(this)) {
+            showLog("O detector offline já está instalado.")
+            return
+        }
+        showLog("Baixando... (use o Wi-Fi, são cerca de 31 MB). Não saia desta tela.")
+        WakeModel.download(this, { showLog(it) }) { ok, msg ->
+            showLog(msg)
+            syncWake()
+            if (ok) restartTyna()
+        }
+    }
+
+    private fun removeWake() {
+        testEngine?.release()
+        testEngine = null
+        WakeModel.delete(this)
+        syncWake()
+        showLog("Detector offline removido. A Tyna volta a usar o Google.")
+        restartTyna()
+    }
+
+    private fun testWake() {
+        if (!WakeModel.ready(this)) {
+            showLog("Baixe o detector primeiro (botão 7).")
+            return
+        }
+        if (!TynaControl.hasMic(this)) {
+            showLog("Antes, libere o microfone (passo 3).")
+            return
+        }
+        if (TynaControl.running(this)) {
+            showLog("Desligue o \"Sempre ouvindo\" antes de testar.")
+            return
+        }
+        testEngine?.release()
+        val e = WakeEngine(this)
+        testEngine = e
+        showLog("Carregando o detector... (alguns segundos)")
+        e.prepare { ok ->
+            if (!ok) {
+                showLog("Não consegui carregar o detector.")
+                e.release()
+                return@prepare
+            }
+            showLog("Pode falar: diga \"Tyna\" (15 segundos)")
+            val timeout = Runnable {
+                e.stop()
+                showLog("Não ouvi \"Tyna\". Última coisa que ouvi: ${e.lastText.ifEmpty { "nada" }}")
+                e.release()
+            }
+            window.decorView.postDelayed(timeout, 15000L)
+            val started = e.listen(
+                onWake = {
+                    window.decorView.removeCallbacks(timeout)
+                    showLog("Ouvi \"Tyna\"! O detector está funcionando.")
+                    e.release()
+                },
+                onFail = {
+                    window.decorView.removeCallbacks(timeout)
+                    showLog("Falhou ao usar o microfone.")
+                    e.release()
+                }
+            )
+            if (!started) {
+                window.decorView.removeCallbacks(timeout)
+                showLog("Não consegui iniciar a escuta.")
+                e.release()
+            }
+        }
+    }
+
     private fun showLog(msg: String) {
         log.text = msg
         logCard.visibility = View.VISIBLE
@@ -244,3 +346,5 @@ class TynaActivity : Activity() {
         }
     }
 }
+
+// FIM TynaActivity.kt
