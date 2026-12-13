@@ -22,7 +22,8 @@ object WakeModel {
     private const val ZIP_NAME = "vosk-model-small-pt-0.3.zip"
     private val URLS = listOf(
         "https://alphacephei.com/vosk/models/$ZIP_NAME",
-        "https://huggingface.co/rhasspy/vosk-models/resolve/main/pt/$ZIP_NAME"
+        "https://huggingface.co/rhasspy/vosk-models/resolve/main/pt/$ZIP_NAME",
+        "https://github.com/princess-myra/retone-releases/releases/download/vosk-models-v1/model-pt-pt-v1.0.0.zip"
     )
 
     // Como "Tyna" soa em português. Só entram as que existem no vocabulário do modelo.
@@ -38,7 +39,7 @@ object WakeModel {
 
     fun wakeWords(ctx: Context): List<String> {
         val f = dir(ctx).walkTopDown().firstOrNull { it.isFile && it.name == "words.txt" }
-            ?: return listOf("tina", "taina")
+            ?: return CANDIDATES
         val found = HashSet<String>()
         f.bufferedReader().useLines { lines ->
             for (l in lines) {
@@ -49,49 +50,62 @@ object WakeModel {
         return CANDIDATES.filter { it in found }
     }
 
-    /** Baixa e instala em segundo plano. Os avisos voltam na thread principal. */
+    /** Baixa e instala em segundo plano. Tenta cada fonte até uma funcionar. */
     fun download(ctx: Context, onProgress: (String) -> Unit, onDone: (Boolean, String) -> Unit) {
         val app = ctx.applicationContext
         val main = Handler(Looper.getMainLooper())
         thread {
             val zip = File(app.cacheDir, ZIP_NAME)
             val tmp = File(app.filesDir, "vosk-tmp")
-            var result = "Detector offline instalado."
             var ok = false
+            val notes = ArrayList<String>()
             try {
-                var got = false
-                var err = "sem internet?"
-                for (u in URLS) {
+                for ((i, u) in URLS.withIndex()) {
                     try {
+                        main.post { onProgress("Baixando (fonte ${i + 1} de ${URLS.size})...") }
                         fetch(u, zip) { pct -> main.post { onProgress("Baixando... $pct%") } }
-                        got = zip.length() > 20_000_000L
-                        if (got) break
+                        if (zip.length() < 20_000_000L) {
+                            notes.add("fonte ${i + 1}: arquivo pequeno demais (${zip.length()} bytes)")
+                            continue
+                        }
+                        main.post { onProgress("Instalando o modelo...") }
+                        tmp.deleteRecursively()
+                        tmp.mkdirs()
+                        unzip(zip, tmp)
+                        val root = tmp.walkTopDown()
+                            .firstOrNull { it.isDirectory && File(it, "am/final.mdl").isFile }
+                        if (root == null) {
+                            notes.add("fonte ${i + 1}: modelo não reconhecido (${peek(tmp)})")
+                            continue
+                        }
+                        dir(app).deleteRecursively()
+                        if (!root.renameTo(dir(app))) root.copyRecursively(dir(app), true)
+                        if (ready(app)) {
+                            ok = true
+                            break
+                        }
+                        notes.add("fonte ${i + 1}: instalação incompleta")
                     } catch (e: Throwable) {
-                        err = e.message ?: e.javaClass.simpleName
+                        notes.add("fonte ${i + 1}: ${e.message ?: e.javaClass.simpleName}")
                     }
                 }
-                if (!got) throw RuntimeException("o download falhou ($err)")
-                main.post { onProgress("Instalando o modelo...") }
-                tmp.deleteRecursively()
-                tmp.mkdirs()
-                unzip(zip, tmp)
-                val root = tmp.walkTopDown()
-                    .firstOrNull { it.isFile && it.name == "final.mdl" && it.parentFile?.name == "am" }
-                    ?.parentFile?.parentFile
-                    ?: throw RuntimeException("arquivo do modelo veio diferente do esperado")
-                dir(app).deleteRecursively()
-                if (!root.renameTo(dir(app))) root.copyRecursively(dir(app), true)
-                ok = ready(app)
-                if (!ok) result = "A instalação não ficou completa."
-            } catch (e: Throwable) {
-                result = "Não consegui instalar: ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 zip.delete()
                 tmp.deleteRecursively()
             }
-            main.post { onDone(ok, result) }
+            val msg = if (ok) {
+                "Detector offline instalado."
+            } else {
+                "Não consegui instalar.\n" + notes.joinToString("\n")
+            }
+            main.post { onDone(ok, msg) }
         }
     }
+
+    /** Primeiros nomes de arquivo do zip, para diagnóstico. */
+    private fun peek(dir: File): String =
+        dir.walkTopDown().maxDepth(3).filter { it != dir }.take(10)
+            .joinToString(", ") { it.relativeTo(dir).path }
 
     private fun fetch(url: String, out: File, progress: (Int) -> Unit) {
         val c = URL(url).openConnection() as HttpURLConnection
