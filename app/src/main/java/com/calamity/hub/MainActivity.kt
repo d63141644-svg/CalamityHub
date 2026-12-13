@@ -33,6 +33,8 @@ class MainActivity : Activity() {
     private lateinit var tynaRow: SwitchRow
     private lateinit var turboRow: SwitchRow
     private lateinit var cleanRow: SwitchRow
+    private lateinit var reflexRow: SwitchRow
+    private lateinit var absurdRow: SwitchRow
     private val toggles = mutableListOf<Pair<String, SwitchRow>>()
     private var talker: TynaTalker? = null
     private var cmds: TynaCommands? = null
@@ -148,6 +150,38 @@ class MainActivity : Activity() {
         cleanRow.onToggle = { on -> prefs().edit().putBoolean("clean", on).apply() }
         turbo.addView(cleanRow.view)
         root.addView(turbo, params())
+
+        // ---- modo absurdo ----
+        root.addView(sectionTitle("Velocidade máxima"))
+        val absurd = card()
+        absurd.addView(
+            label(
+                "Tudo de uma vez: Modo Reflexo, seus jogos pedindo até 90 FPS com resolução menor " +
+                    "e mais apps mantidos na memória para abrirem mais rápido.",
+                13f, Tema.MUTED
+            )
+        )
+        absurdRow = switchRow("Modo Absurdo", "Jogos até 90 FPS e apps abrindo mais rápido") { }
+        absurdRow.onToggle = { on -> setAbsurd(on) }
+        absurd.addView(absurdRow.view, params(8))
+        root.addView(absurd, params())
+
+        // ---- modo reflexo ----
+        root.addView(sectionTitle("Toque ultra responsivo"))
+        val reflex = card()
+        reflex.addView(
+            label(
+                "Liga tudo de uma vez para o celular responder na hora: tela fixa em 90Hz, " +
+                    "animações desligadas, toque longo mais curto e sem efeito de desfoque.",
+                13f, Tema.MUTED
+            )
+        )
+        reflexRow = switchRow("Modo Reflexo", "Um toque e o sistema fica o mais ágil possível") { }
+        reflexRow.onToggle = { on -> setReflex(on) }
+        reflex.addView(reflexRow.view, params(8))
+        reflex.addView(divider())
+        reflex.addView(ghostButton("🔍  Ver ajustes de toque do meu celular") { probeTouch() }, params(10))
+        root.addView(reflex, params())
 
         // ---- tela e toque ----
         root.addView(sectionTitle("Tela e toque"))
@@ -319,12 +353,107 @@ class MainActivity : Activity() {
         tynaRow.set(TynaControl.wanted(this))
         turboRow.set(prefs().getBoolean("always", false))
         cleanRow.set(prefs().getBoolean("clean", true))
+        reflexRow.set(prefs().getBoolean("reflex", false))
+        absurdRow.set(prefs().getBoolean("absurd", false))
         for ((k, r) in toggles) r.set(prefs().getBoolean(k, false))
     }
 
     fun showLog(msg: String) {
         log.text = msg
         logCard.visibility = View.VISIBLE
+    }
+
+    // ---------- Modo Reflexo ----------
+
+    private val reflexOn =
+        "settings put secure long_press_timeout 200; settings put secure multi_press_timeout 200; " +
+            "settings put global window_animation_scale 0; settings put global transition_animation_scale 0; " +
+            "settings put global animator_duration_scale 0; " +
+            "settings put system min_refresh_rate 90.0; settings put system peak_refresh_rate 90.0; " +
+            "settings put global disable_window_blurs 1; " +
+            "echo 'Modo Reflexo ligado: 90Hz fixo, animações desligadas, toque longo 200 ms, sem desfoque.'"
+
+    private val reflexOff =
+        "settings delete secure long_press_timeout; settings delete secure multi_press_timeout; " +
+            "settings put global window_animation_scale 1; settings put global transition_animation_scale 1; " +
+            "settings put global animator_duration_scale 1; " +
+            "settings delete system min_refresh_rate; settings delete system peak_refresh_rate; " +
+            "settings delete global disable_window_blurs; " +
+            "echo 'Modo Reflexo desligado. Tudo voltou ao padrão.'"
+
+    private fun setReflex(on: Boolean) {
+        if (!shizukuReady()) {
+            showLog("Shizuku não está pronto. Veja o status no topo.")
+            reflexRow.view.post { reflexRow.set(!on) }
+            return
+        }
+        prefs().edit()
+            .putBoolean("reflex", on)
+            .putBoolean("hz90", on)
+            .putBoolean("fast_touch", on)
+            .putBoolean("fast_anim", on)
+            .apply()
+        syncSwitches()
+        exec(if (on) reflexOn else reflexOff)
+    }
+
+    /** Lista os ajustes de toque que existem de verdade neste celular (cada marca tem os seus). */
+    private fun probeTouch() {
+        exec(
+            "for ns in system secure global; do " +
+                "settings list \$ns | grep -i -E 'touch|sensib|glove|palm|panel|stylus|tp_' | sed \"s/^/\$ns: /\"; " +
+                "done | head -60; " +
+                "echo '--- fim --- (se nada apareceu acima, este celular não tem ajuste de sensibilidade acessível por aqui)'"
+        )
+    }
+
+    // ---------- Modo Absurdo ----------
+
+    private val cacheOn =
+        "device_config put activity_manager max_cached_processes 64; " +
+            "device_config put activity_manager max_phantom_processes 2147483647; " +
+            "settings put global settings_enable_monitor_phantom_procs false"
+
+    private val cacheOff =
+        "device_config delete activity_manager max_cached_processes; " +
+            "device_config delete activity_manager max_phantom_processes; " +
+            "settings delete global settings_enable_monitor_phantom_procs"
+
+    private fun setAbsurd(on: Boolean) {
+        if (!shizukuReady()) {
+            showLog("Shizuku não está pronto. Veja o status no topo.")
+            absurdRow.view.post { absurdRow.set(!on) }
+            return
+        }
+        val g = games.selected().toSet()
+        val perGame = g.joinToString("; ") { p ->
+            if (on) {
+                "device_config put game_overlay $p mode=2,downscaleFactor=0.6,fps=90; cmd game mode performance $p"
+            } else {
+                "cmd game mode standard $p; device_config delete game_overlay $p"
+            }
+        }
+        val msg = if (on) {
+            if (g.isEmpty()) "Modo Absurdo ligado (sistema e apps). Escolha seus jogos em Meus jogos para liberar o 90 FPS neles."
+            else "Modo Absurdo ligado em ${g.size} jogo(s). Feche e abra os jogos de novo."
+        } else {
+            "Modo Absurdo desligado. Tudo voltou ao padrão."
+        }
+        val cmd = (if (on) reflexOn else reflexOff) + "; " +
+            (if (on) cacheOn else cacheOff) +
+            (if (perGame.isNotEmpty()) "; $perGame" else "") +
+            "; echo '$msg'"
+        val e = prefs().edit()
+            .putBoolean("absurd", on)
+            .putBoolean("reflex", on)
+            .putBoolean("hz90", on)
+            .putBoolean("fast_touch", on)
+            .putBoolean("fast_anim", on)
+        if (on) e.putStringSet("opt_games", g) else e.remove("opt_games")
+        e.apply()
+        syncSwitches()
+        games.rebuild()
+        exec(cmd)
     }
 
     // ---------- Shizuku ----------
@@ -358,61 +487,4 @@ class MainActivity : Activity() {
                 statusText.text = "Shizuku não está rodando. Abra o Shizuku e toque em Iniciar."
             }
             !granted -> {
-                statusDot.background = shape(Tema.AMBER, 6)
-                statusText.text = "Shizuku rodando. Toque aqui para dar permissão."
-            }
-            else -> {
-                statusDot.background = shape(Tema.GREEN, 6)
-                statusText.text = "Shizuku rodando e autorizado"
-            }
-        }
-    }
-
-    fun exec(cmd: String, after: ((Int) -> Unit)? = null) {
-        if (!shizukuReady()) {
-            showLog("Shizuku não está pronto. Veja o status no topo.")
-            return
-        }
-        showLog("Executando... (pode demorar, não saia do Hub)")
-        thread {
-            val r = try { Sh.run(cmd) } catch (e: Throwable) { -1 to "Erro: $e" }
-            runOnUiThread {
-                showLog("código ${r.first}\n${r.second}")
-                Toast.makeText(
-                    this,
-                    if (r.first == 0) "Pronto" else "Terminou com erro (código ${r.first})",
-                    Toast.LENGTH_SHORT
-                ).show()
-                after?.invoke(r.first)
-            }
-        }
-    }
-
-    private fun revertAll() {
-        prefs().edit()
-            .putBoolean("always", false)
-            .putBoolean("fast_touch", false)
-            .putBoolean("fast_anim", false)
-            .remove("opt_games")
-            .apply()
-        stopService(Intent(this, TurboService::class.java))
-        syncSwitches()
-        games.rebuild()
-        val mine = games.selected().joinToString("; ") { p ->
-            "cmd game mode standard $p; device_config delete game_overlay $p"
-        }
-        val parts = mutableListOf(
-            "for p in \$(device_config list game_overlay | cut -d= -f1); do cmd game mode standard \$p; device_config delete game_overlay \$p; done"
-        )
-        if (mine.isNotEmpty()) parts.add(mine)
-        parts.add("settings delete secure long_press_timeout")
-        parts.add("settings delete secure multi_press_timeout")
-        parts.add("settings put global window_animation_scale 1")
-        parts.add("settings put global transition_animation_scale 1")
-        parts.add("settings put global animator_duration_scale 1")
-        parts.add("echo 'Revertido ao padrão (90Hz e tamanho da tela não foram alterados).'")
-        exec(parts.joinToString("; "))
-    }
-}
-
-// FIM MainActivity.kt
+             
