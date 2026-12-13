@@ -45,6 +45,10 @@
             android:exported="false" />
 
         <service
+            android:name=".YoutubeFloatService"
+            android:exported="false" />
+
+        <service
             android:name=".TynaService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
