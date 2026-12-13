@@ -156,7 +156,7 @@ class MainActivity : Activity() {
         val absurd = card()
         absurd.addView(
             label(
-                "Tudo de uma vez: Modo Reflexo, seus jogos pedindo até 90 FPS com resolução menor " +
+                "Tudo de uma vez: Modo Reflexo, seus jogos pedindo até 90 FPS na resolução normal " +
                     "e mais apps mantidos na memória para abrirem mais rápido.",
                 13f, Tema.MUTED
             )
@@ -428,7 +428,7 @@ class MainActivity : Activity() {
         val g = games.selected().toSet()
         val perGame = g.joinToString("; ") { p ->
             if (on) {
-                "device_config put game_overlay $p mode=2,downscaleFactor=0.6,fps=90; cmd game mode performance $p"
+                "device_config put game_overlay $p mode=2,downscaleFactor=1.0,fps=90; cmd game mode performance $p"
             } else {
                 "cmd game mode standard $p; device_config delete game_overlay $p"
             }
